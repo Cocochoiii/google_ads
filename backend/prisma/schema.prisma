@@ -1,0 +1,1219 @@
+// ============================================================================
+// AdServe Pro - Enterprise Database Schema
+// Google-level Ad Platform Data Model
+// Supports: 50M+ daily requests, PB-scale analytics, real-time bidding
+// ============================================================================
+
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["fullTextSearch", "postgresqlExtensions"]
+  binaryTargets   = ["native", "linux-musl-arm64-openssl-3.0.x"]
+}
+
+datasource db {
+  provider   = "postgresql"
+  url        = env("DATABASE_URL")
+  extensions = [uuid_ossp(map: "uuid-ossp"), pg_trgm, pgcrypto, timescaledb]
+}
+
+// ============================================================================
+// ORGANIZATION & ACCOUNT MANAGEMENT
+// ============================================================================
+
+model Organization {
+  id                String              @id @default(uuid())
+  name              String
+  legalName         String?
+  taxId             String?
+  industry          String?
+  website           String?
+  status            OrganizationStatus  @default(ACTIVE)
+  tier              AccountTier         @default(STANDARD)
+  creditLimit       Decimal             @default(10000) @db.Decimal(15, 2)
+  timezone          String              @default("UTC")
+  currency          String              @default("USD")
+  billingEmail      String?
+  billingAddress    Json?
+  settings          Json                @default("{}")
+  
+  // Relationships
+  accounts          Account[]
+  users             User[]
+  campaigns         Campaign[]
+  invoices          Invoice[]
+  payments          Payment[]
+  auditLogs         AuditLog[]
+  apiKeys           ApiKey[]
+  
+  createdAt         DateTime            @default(now())
+  updatedAt         DateTime            @updatedAt
+  deletedAt         DateTime?
+  
+  @@index([status])
+  @@index([tier])
+  @@map("organizations")
+}
+
+model Account {
+  id                String              @id @default(uuid())
+  organizationId    String
+  name              String
+  type              AccountType         @default(ADVERTISER)
+  status            AccountStatus       @default(ACTIVE)
+  balance           Decimal             @default(0) @db.Decimal(15, 2)
+  spendCap          Decimal?            @db.Decimal(15, 2)
+  dailySpendLimit   Decimal?            @db.Decimal(15, 2)
+  settings          Json                @default("{}")
+  
+  // Relationships
+  organization      Organization        @relation(fields: [organizationId], references: [id])
+  campaigns         Campaign[]
+  adGroups          AdGroup[]
+  ads               Ad[]
+  creatives         Creative[]
+  audiences         Audience[]
+  conversions       Conversion[]
+  transactions      Transaction[]
+  
+  createdAt         DateTime            @default(now())
+  updatedAt         DateTime            @updatedAt
+  
+  @@index([organizationId])
+  @@index([status])
+  @@map("accounts")
+}
+
+model User {
+  id                String              @id @default(uuid())
+  organizationId    String?
+  email             String              @unique
+  passwordHash      String
+  firstName         String
+  lastName          String
+  role              UserRole            @default(VIEWER)
+  status            UserStatus          @default(ACTIVE)
+  mfaEnabled        Boolean             @default(false)
+  mfaSecret         String?
+  lastLoginAt       DateTime?
+  lastLoginIp       String?
+  preferences       Json                @default("{}")
+  
+  // Relationships
+  organization      Organization?       @relation(fields: [organizationId], references: [id])
+  auditLogs         AuditLog[]
+  sessions          Session[]
+  
+  createdAt         DateTime            @default(now())
+  updatedAt         DateTime            @updatedAt
+  
+  @@index([organizationId])
+  @@index([email])
+  @@map("users")
+}
+
+model Session {
+  id                String              @id @default(uuid())
+  userId            String
+  token             String              @unique
+  ipAddress         String?
+  userAgent         String?
+  expiresAt         DateTime
+  
+  user              User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  createdAt         DateTime            @default(now())
+  
+  @@index([userId])
+  @@index([token])
+  @@map("sessions")
+}
+
+model ApiKey {
+  id                String              @id @default(uuid())
+  organizationId    String
+  name              String
+  keyHash           String              @unique
+  keyPrefix         String              // First 8 chars for identification
+  permissions       String[]            @default([])
+  rateLimitPerMin   Int                 @default(1000)
+  ipWhitelist       String[]            @default([])
+  status            ApiKeyStatus        @default(ACTIVE)
+  lastUsedAt        DateTime?
+  expiresAt         DateTime?
+  
+  organization      Organization        @relation(fields: [organizationId], references: [id])
+  
+  createdAt         DateTime            @default(now())
+  updatedAt         DateTime            @updatedAt
+  
+  @@index([keyHash])
+  @@index([organizationId])
+  @@map("api_keys")
+}
+
+// ============================================================================
+// CAMPAIGN MANAGEMENT
+// ============================================================================
+
+model Campaign {
+  id                  String              @id @default(uuid())
+  organizationId      String
+  accountId           String
+  name                String
+  status              CampaignStatus      @default(DRAFT)
+  objective           CampaignObjective
+  type                CampaignType        @default(DISPLAY)
+  
+  // Budget & Bidding
+  budgetType          BudgetType          @default(DAILY)
+  budgetAmount        Decimal             @db.Decimal(15, 2)
+  totalBudget         Decimal?            @db.Decimal(15, 2)
+  spentAmount         Decimal             @default(0) @db.Decimal(15, 2)
+  biddingStrategy     BiddingStrategy     @default(MAXIMIZE_CLICKS)
+  targetCpa           Decimal?            @db.Decimal(10, 2)
+  targetRoas          Decimal?            @db.Decimal(5, 2)
+  maxCpc              Decimal?            @db.Decimal(10, 4)
+  maxCpm              Decimal?            @db.Decimal(10, 4)
+  
+  // Schedule
+  startDate           DateTime
+  endDate             DateTime?
+  dayParting          Json?               // Hour-by-hour schedule
+  
+  // Targeting
+  targetingConfig     Json                @default("{}")
+  geoTargets          String[]            @default([])
+  languageTargets     String[]            @default([])
+  deviceTargets       String[]            @default([])
+  
+  // Advanced Settings
+  frequencyCap        Json?
+  pacing              PacingType          @default(STANDARD)
+  optimizationGoal    String?
+  attributionWindow   Int                 @default(30)
+  
+  // Relationships
+  organization        Organization        @relation(fields: [organizationId], references: [id])
+  account             Account             @relation(fields: [accountId], references: [id])
+  adGroups            AdGroup[]
+  ads                 Ad[]
+  audienceTargets     CampaignAudience[]
+  experiments         Experiment[]
+  budgetAlerts        BudgetAlert[]
+  
+  createdAt           DateTime            @default(now())
+  updatedAt           DateTime            @updatedAt
+  deletedAt           DateTime?
+  
+  @@index([organizationId])
+  @@index([accountId])
+  @@index([status])
+  @@index([startDate, endDate])
+  @@map("campaigns")
+}
+
+model AdGroup {
+  id                  String              @id @default(uuid())
+  campaignId          String
+  accountId           String
+  name                String
+  status              AdGroupStatus       @default(ENABLED)
+  
+  // Bidding overrides
+  bidAmount           Decimal?            @db.Decimal(10, 4)
+  bidAdjustments      Json?
+  
+  // Targeting refinements
+  targetingConfig     Json                @default("{}")
+  keywords            String[]            @default([])
+  negativeKeywords    String[]            @default([])
+  placements          String[]            @default([])
+  topics              String[]            @default([])
+  
+  // Relationships
+  campaign            Campaign            @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  account             Account             @relation(fields: [accountId], references: [id])
+  ads                 Ad[]
+  audienceTargets     AdGroupAudience[]
+  
+  createdAt           DateTime            @default(now())
+  updatedAt           DateTime            @updatedAt
+  
+  @@index([campaignId])
+  @@index([accountId])
+  @@index([status])
+  @@map("ad_groups")
+}
+
+model Ad {
+  id                  String              @id @default(uuid())
+  campaignId          String
+  adGroupId           String
+  accountId           String
+  creativeId          String
+  name                String
+  status              AdStatus            @default(PENDING_REVIEW)
+  type                AdType
+  
+  // Ad Content
+  headline            String?
+  headline2           String?
+  description         String?
+  description2        String?
+  displayUrl          String?
+  finalUrl            String
+  finalUrlMobile      String?
+  trackingTemplate    String?
+  customParameters    Json?
+  
+  // Performance
+  qualityScore        Int?
+  expectedCtr         QualityRating?
+  adRelevance         QualityRating?
+  landingPageExp      QualityRating?
+  
+  // Review
+  reviewStatus        ReviewStatus        @default(PENDING)
+  reviewNotes         String?
+  reviewedAt          DateTime?
+  reviewedBy          String?
+  disapprovalReasons  String[]            @default([])
+  
+  // Relationships
+  campaign            Campaign            @relation(fields: [campaignId], references: [id])
+  adGroup             AdGroup             @relation(fields: [adGroupId], references: [id], onDelete: Cascade)
+  account             Account             @relation(fields: [accountId], references: [id])
+  creative            Creative            @relation(fields: [creativeId], references: [id])
+  impressions         Impression[]
+  clicks              Click[]
+  conversions         Conversion[]
+  
+  createdAt           DateTime            @default(now())
+  updatedAt           DateTime            @updatedAt
+  
+  @@index([campaignId])
+  @@index([adGroupId])
+  @@index([creativeId])
+  @@index([status])
+  @@index([reviewStatus])
+  @@map("ads")
+}
+
+model Creative {
+  id                  String              @id @default(uuid())
+  accountId           String
+  name                String
+  type                CreativeType
+  format              String              // 300x250, 728x90, etc.
+  
+  // Content
+  content             Json                // Type-specific content
+  assetUrls           String[]            @default([])
+  thumbnailUrl        String?
+  
+  // Video specific
+  duration            Int?                // in seconds
+  vastTag             String?
+  
+  // Metadata
+  fileSize            Int?
+  checksum            String?
+  status              CreativeStatus      @default(ACTIVE)
+  
+  // Relationships
+  account             Account             @relation(fields: [accountId], references: [id])
+  ads                 Ad[]
+  
+  createdAt           DateTime            @default(now())
+  updatedAt           DateTime            @updatedAt
+  
+  @@index([accountId])
+  @@index([type])
+  @@map("creatives")
+}
+
+// ============================================================================
+// AUDIENCE & TARGETING
+// ============================================================================
+
+model Audience {
+  id                  String              @id @default(uuid())
+  accountId           String
+  name                String
+  description         String?
+  type                AudienceType
+  status              AudienceStatus      @default(BUILDING)
+  
+  // Definition
+  rules               Json                // Audience building rules
+  estimatedSize       BigInt?
+  
+  // Lookalike settings
+  sourceAudienceId    String?
+  lookalikeSimilarity Int?                // 1-10
+  
+  // Relationships
+  account             Account             @relation(fields: [accountId], references: [id])
+  sourceAudience      Audience?           @relation("LookalikeSource", fields: [sourceAudienceId], references: [id])
+  lookalikes          Audience[]          @relation("LookalikeSource")
+  campaignTargets     CampaignAudience[]
+  adGroupTargets      AdGroupAudience[]
+  members             AudienceMember[]
+  
+  createdAt           DateTime            @default(now())
+  updatedAt           DateTime            @updatedAt
+  
+  @@index([accountId])
+  @@index([type])
+  @@map("audiences")
+}
+
+model AudienceMember {
+  id                  String              @id @default(uuid())
+  audienceId          String
+  userId              String              // Hashed user ID
+  addedAt             DateTime            @default(now())
+  expiresAt           DateTime?
+  
+  audience            Audience            @relation(fields: [audienceId], references: [id], onDelete: Cascade)
+  
+  @@unique([audienceId, userId])
+  @@index([audienceId])
+  @@index([expiresAt])
+  @@map("audience_members")
+}
+
+model CampaignAudience {
+  id                  String              @id @default(uuid())
+  campaignId          String
+  audienceId          String
+  targetingType       TargetingType       @default(INCLUDE)
+  bidAdjustment       Decimal?            @db.Decimal(5, 2) // Percentage
+  
+  campaign            Campaign            @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  audience            Audience            @relation(fields: [audienceId], references: [id])
+  
+  @@unique([campaignId, audienceId])
+  @@map("campaign_audiences")
+}
+
+model AdGroupAudience {
+  id                  String              @id @default(uuid())
+  adGroupId           String
+  audienceId          String
+  targetingType       TargetingType       @default(INCLUDE)
+  bidAdjustment       Decimal?            @db.Decimal(5, 2)
+  
+  adGroup             AdGroup             @relation(fields: [adGroupId], references: [id], onDelete: Cascade)
+  audience            Audience            @relation(fields: [audienceId], references: [id])
+  
+  @@unique([adGroupId, audienceId])
+  @@map("ad_group_audiences")
+}
+
+// ============================================================================
+// PUBLISHER & INVENTORY
+// ============================================================================
+
+model Publisher {
+  id                  String              @id @default(uuid())
+  name                String
+  domain              String              @unique
+  category            String[]            @default([])
+  status              PublisherStatus     @default(PENDING)
+  verificationStatus  VerificationStatus  @default(UNVERIFIED)
+  
+  // Integration
+  sellerId            String?             @unique
+  adsTxtVerified      Boolean             @default(false)
+  
+  // Quality
+  qualityScore        Int?
+  brandSafetyRating   String?
+  viewabilityRate     Decimal?            @db.Decimal(5, 2)
+  
+  // Settings
+  settings            Json                @default("{}")
+  paymentInfo         Json?
+  
+  // Relationships
+  adSlots             AdSlot[]
+  
+  createdAt           DateTime            @default(now())
+  updatedAt           DateTime            @updatedAt
+  
+  @@index([domain])
+  @@index([status])
+  @@map("publishers")
+}
+
+model AdSlot {
+  id                  String              @id @default(uuid())
+  publisherId         String
+  name                String
+  size                String              // 300x250, 728x90, etc.
+  type                AdSlotType
+  position            String?             // above_fold, below_fold, etc.
+  
+  // Floor pricing
+  floorPrice          Decimal             @default(0) @db.Decimal(10, 4)
+  currency            String              @default("USD")
+  
+  // Settings
+  allowedAdTypes      String[]            @default([])
+  blockedCategories   String[]            @default([])
+  blockedAdvertisers  String[]            @default([])
+  
+  status              AdSlotStatus        @default(ACTIVE)
+  
+  publisher           Publisher           @relation(fields: [publisherId], references: [id])
+  impressions         Impression[]
+  
+  createdAt           DateTime            @default(now())
+  updatedAt           DateTime            @updatedAt
+  
+  @@index([publisherId])
+  @@index([size])
+  @@map("ad_slots")
+}
+
+// ============================================================================
+// EVENT TRACKING (TimescaleDB Hypertables)
+// ============================================================================
+
+model Impression {
+  id                  String              @id @default(uuid())
+  requestId           String
+  adId                String
+  adSlotId            String?
+  userId              String?             // Hashed
+  sessionId           String?
+  
+  // Context
+  deviceType          String?
+  os                  String?
+  browser             String?
+  country             String?
+  region              String?
+  city                String?
+  
+  // Auction data
+  winningBid          Decimal             @db.Decimal(10, 6)
+  secondPrice         Decimal?            @db.Decimal(10, 6)
+  auctionType         String?
+  
+  // Viewability
+  viewable            Boolean?
+  viewTime            Int?                // milliseconds
+  
+  // Attribution
+  timestamp           DateTime            @default(now())
+  
+  ad                  Ad                  @relation(fields: [adId], references: [id])
+  adSlot              AdSlot?             @relation(fields: [adSlotId], references: [id])
+  click               Click?
+  
+  @@index([adId])
+  @@index([timestamp])
+  @@index([requestId])
+  @@map("impressions")
+}
+
+model Click {
+  id                  String              @id @default(uuid())
+  impressionId        String              @unique
+  adId                String
+  userId              String?
+  
+  // Context
+  deviceType          String?
+  country             String?
+  referrer            String?
+  landingPage         String?
+  
+  // Cost
+  cost                Decimal             @db.Decimal(10, 6)
+  
+  // Fraud detection
+  fraudScore          Decimal?            @db.Decimal(5, 4)
+  fraudFlags          String[]            @default([])
+  isValid             Boolean             @default(true)
+  
+  timestamp           DateTime            @default(now())
+  
+  impression          Impression          @relation(fields: [impressionId], references: [id])
+  ad                  Ad                  @relation(fields: [adId], references: [id])
+  conversion          Conversion?
+  
+  @@index([adId])
+  @@index([timestamp])
+  @@index([impressionId])
+  @@map("clicks")
+}
+
+model Conversion {
+  id                  String              @id @default(uuid())
+  clickId             String?             @unique
+  adId                String
+  accountId           String
+  userId              String?
+  
+  // Conversion details
+  type                ConversionType
+  value               Decimal             @default(0) @db.Decimal(15, 2)
+  currency            String              @default("USD")
+  
+  // Attribution
+  attributionModel    AttributionModel    @default(LAST_CLICK)
+  attributionWeight   Decimal             @default(1) @db.Decimal(3, 2)
+  
+  // Context
+  orderId             String?
+  productIds          String[]            @default([])
+  quantity            Int                 @default(1)
+  
+  // Validation
+  isValid             Boolean             @default(true)
+  validationStatus    String?
+  
+  timestamp           DateTime            @default(now())
+  
+  click               Click?              @relation(fields: [clickId], references: [id])
+  ad                  Ad                  @relation(fields: [adId], references: [id])
+  account             Account             @relation(fields: [accountId], references: [id])
+  
+  @@index([adId])
+  @@index([accountId])
+  @@index([timestamp])
+  @@map("conversions")
+}
+
+// ============================================================================
+// BILLING & PAYMENTS
+// ============================================================================
+
+model Transaction {
+  id                  String              @id @default(uuid())
+  accountId           String
+  type                TransactionType
+  amount              Decimal             @db.Decimal(15, 2)
+  currency            String              @default("USD")
+  
+  // Reference
+  referenceId         String?             // Campaign ID, Click ID, etc.
+  referenceType       String?
+  
+  // Status
+  status              TransactionStatus   @default(PENDING)
+  
+  // Balance
+  balanceBefore       Decimal             @db.Decimal(15, 2)
+  balanceAfter        Decimal             @db.Decimal(15, 2)
+  
+  description         String?
+  metadata            Json?
+  
+  account             Account             @relation(fields: [accountId], references: [id])
+  
+  createdAt           DateTime            @default(now())
+  
+  @@index([accountId])
+  @@index([type])
+  @@index([createdAt])
+  @@map("transactions")
+}
+
+model Invoice {
+  id                  String              @id @default(uuid())
+  organizationId      String
+  invoiceNumber       String              @unique
+  
+  // Period
+  periodStart         DateTime
+  periodEnd           DateTime
+  dueDate             DateTime
+  
+  // Amounts
+  subtotal            Decimal             @db.Decimal(15, 2)
+  tax                 Decimal             @default(0) @db.Decimal(15, 2)
+  total               Decimal             @db.Decimal(15, 2)
+  currency            String              @default("USD")
+  
+  // Status
+  status              InvoiceStatus       @default(DRAFT)
+  paidAmount          Decimal             @default(0) @db.Decimal(15, 2)
+  paidAt              DateTime?
+  
+  // Details
+  lineItems           Json
+  notes               String?
+  
+  organization        Organization        @relation(fields: [organizationId], references: [id])
+  payments            Payment[]
+  
+  createdAt           DateTime            @default(now())
+  updatedAt           DateTime            @updatedAt
+  
+  @@index([organizationId])
+  @@index([status])
+  @@map("invoices")
+}
+
+model Payment {
+  id                  String              @id @default(uuid())
+  organizationId      String
+  invoiceId           String?
+  
+  amount              Decimal             @db.Decimal(15, 2)
+  currency            String              @default("USD")
+  method              PaymentMethod
+  
+  // External reference
+  externalId          String?
+  processor           String?             // stripe, paypal, etc.
+  
+  status              PaymentStatus       @default(PENDING)
+  failureReason       String?
+  
+  organization        Organization        @relation(fields: [organizationId], references: [id])
+  invoice             Invoice?            @relation(fields: [invoiceId], references: [id])
+  
+  createdAt           DateTime            @default(now())
+  updatedAt           DateTime            @updatedAt
+  
+  @@index([organizationId])
+  @@index([invoiceId])
+  @@map("payments")
+}
+
+// ============================================================================
+// EXPERIMENTATION & A/B TESTING
+// ============================================================================
+
+model Experiment {
+  id                  String              @id @default(uuid())
+  campaignId          String
+  name                String
+  hypothesis          String?
+  
+  // Configuration
+  type                ExperimentType      @default(AB_TEST)
+  status              ExperimentStatus    @default(DRAFT)
+  trafficSplit        Json                // Variant allocations
+  
+  // Metrics
+  primaryMetric       String
+  secondaryMetrics    String[]            @default([])
+  
+  // Duration
+  startDate           DateTime?
+  endDate             DateTime?
+  minSampleSize       Int?
+  
+  // Results
+  winningVariant      String?
+  confidence          Decimal?            @db.Decimal(5, 4)
+  results             Json?
+  
+  campaign            Campaign            @relation(fields: [campaignId], references: [id])
+  variants            ExperimentVariant[]
+  
+  createdAt           DateTime            @default(now())
+  updatedAt           DateTime            @updatedAt
+  
+  @@index([campaignId])
+  @@index([status])
+  @@map("experiments")
+}
+
+model ExperimentVariant {
+  id                  String              @id @default(uuid())
+  experimentId        String
+  name                String
+  description         String?
+  
+  // Configuration
+  trafficPercentage   Int
+  changes             Json                // What's different in this variant
+  
+  // Results
+  impressions         BigInt              @default(0)
+  clicks              BigInt              @default(0)
+  conversions         BigInt              @default(0)
+  revenue             Decimal             @default(0) @db.Decimal(15, 2)
+  
+  experiment          Experiment          @relation(fields: [experimentId], references: [id], onDelete: Cascade)
+  
+  @@index([experimentId])
+  @@map("experiment_variants")
+}
+
+// ============================================================================
+// FRAUD DETECTION
+// ============================================================================
+
+model FraudRule {
+  id                  String              @id @default(uuid())
+  name                String
+  description         String?
+  type                FraudRuleType
+  
+  // Rule definition
+  conditions          Json
+  actions             String[]            @default([])
+  severity            FraudSeverity       @default(MEDIUM)
+  
+  // Settings
+  status              FraudRuleStatus     @default(ACTIVE)
+  isGlobal            Boolean             @default(false)
+  accountId           String?             // If not global
+  
+  createdAt           DateTime            @default(now())
+  updatedAt           DateTime            @updatedAt
+  
+  @@index([type])
+  @@index([status])
+  @@map("fraud_rules")
+}
+
+model FraudEvent {
+  id                  String              @id @default(uuid())
+  eventType           String              // click, impression, conversion
+  eventId             String
+  
+  // Detection
+  ruleId              String?
+  score               Decimal             @db.Decimal(5, 4)
+  reasons             String[]            @default([])
+  
+  // Context
+  ipAddress           String?
+  userAgent           String?
+  fingerprint         String?
+  
+  // Action taken
+  action              String?
+  blocked             Boolean             @default(false)
+  
+  timestamp           DateTime            @default(now())
+  
+  @@index([eventType, eventId])
+  @@index([timestamp])
+  @@map("fraud_events")
+}
+
+// ============================================================================
+// SYSTEM & AUDIT
+// ============================================================================
+
+model AuditLog {
+  id                  String              @id @default(uuid())
+  organizationId      String?
+  userId              String?
+  
+  // Action
+  action              String
+  entityType          String
+  entityId            String
+  
+  // Changes
+  oldValues           Json?
+  newValues           Json?
+  
+  // Context
+  ipAddress           String?
+  userAgent           String?
+  requestId           String?
+  
+  timestamp           DateTime            @default(now())
+  
+  organization        Organization?       @relation(fields: [organizationId], references: [id])
+  user                User?               @relation(fields: [userId], references: [id])
+  
+  @@index([organizationId])
+  @@index([userId])
+  @@index([entityType, entityId])
+  @@index([timestamp])
+  @@map("audit_logs")
+}
+
+model BudgetAlert {
+  id                  String              @id @default(uuid())
+  campaignId          String
+  
+  // Threshold
+  type                BudgetAlertType
+  threshold           Decimal             @db.Decimal(5, 2) // Percentage
+  
+  // Status
+  triggered           Boolean             @default(false)
+  triggeredAt         DateTime?
+  acknowledged        Boolean             @default(false)
+  acknowledgedAt      DateTime?
+  
+  // Notification
+  notificationsSent   Int                 @default(0)
+  lastNotifiedAt      DateTime?
+  
+  campaign            Campaign            @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  
+  createdAt           DateTime            @default(now())
+  
+  @@index([campaignId])
+  @@index([triggered])
+  @@map("budget_alerts")
+}
+
+model SystemConfig {
+  id                  String              @id @default(uuid())
+  key                 String              @unique
+  value               Json
+  description         String?
+  
+  // Versioning
+  version             Int                 @default(1)
+  updatedBy           String?
+  
+  createdAt           DateTime            @default(now())
+  updatedAt           DateTime            @updatedAt
+  
+  @@map("system_configs")
+}
+
+model FeatureFlag {
+  id                  String              @id @default(uuid())
+  key                 String              @unique
+  name                String
+  description         String?
+  
+  // Targeting
+  enabled             Boolean             @default(false)
+  targetingRules      Json?               // Account/org specific rules
+  rolloutPercentage   Int                 @default(0)
+  
+  // Audit
+  lastToggledAt       DateTime?
+  lastToggledBy       String?
+  
+  createdAt           DateTime            @default(now())
+  updatedAt           DateTime            @updatedAt
+  
+  @@map("feature_flags")
+}
+
+// ============================================================================
+// ENUMS
+// ============================================================================
+
+enum OrganizationStatus {
+  ACTIVE
+  SUSPENDED
+  PENDING_VERIFICATION
+  CLOSED
+}
+
+enum AccountTier {
+  STARTER
+  STANDARD
+  PREMIUM
+  ENTERPRISE
+}
+
+enum AccountType {
+  ADVERTISER
+  AGENCY
+  PUBLISHER
+}
+
+enum AccountStatus {
+  ACTIVE
+  PAUSED
+  SUSPENDED
+  CLOSED
+}
+
+enum UserRole {
+  OWNER
+  ADMIN
+  MANAGER
+  ANALYST
+  VIEWER
+}
+
+enum UserStatus {
+  ACTIVE
+  INACTIVE
+  SUSPENDED
+  PENDING
+}
+
+enum ApiKeyStatus {
+  ACTIVE
+  REVOKED
+  EXPIRED
+}
+
+enum CampaignStatus {
+  DRAFT
+  PENDING_REVIEW
+  ACTIVE
+  PAUSED
+  COMPLETED
+  ARCHIVED
+  REJECTED
+}
+
+enum CampaignObjective {
+  AWARENESS
+  REACH
+  TRAFFIC
+  ENGAGEMENT
+  LEADS
+  CONVERSIONS
+  SALES
+  APP_INSTALLS
+  VIDEO_VIEWS
+}
+
+enum CampaignType {
+  SEARCH
+  DISPLAY
+  VIDEO
+  SHOPPING
+  APP
+  SMART
+  PERFORMANCE_MAX
+}
+
+enum BudgetType {
+  DAILY
+  LIFETIME
+  MONTHLY
+}
+
+enum BiddingStrategy {
+  MANUAL_CPC
+  MANUAL_CPM
+  MAXIMIZE_CLICKS
+  MAXIMIZE_CONVERSIONS
+  TARGET_CPA
+  TARGET_ROAS
+  TARGET_IMPRESSION_SHARE
+  VIEWABLE_CPM
+}
+
+enum PacingType {
+  STANDARD
+  ACCELERATED
+}
+
+enum AdGroupStatus {
+  ENABLED
+  PAUSED
+  REMOVED
+}
+
+enum AdStatus {
+  ENABLED
+  PAUSED
+  REMOVED
+  PENDING_REVIEW
+  APPROVED
+  DISAPPROVED
+  LIMITED
+}
+
+enum AdType {
+  TEXT
+  IMAGE
+  VIDEO
+  RESPONSIVE_DISPLAY
+  RESPONSIVE_SEARCH
+  SHOPPING
+  CALL_ONLY
+  APP_INSTALL
+}
+
+enum ReviewStatus {
+  PENDING
+  APPROVED
+  DISAPPROVED
+  APPEAL_PENDING
+}
+
+enum QualityRating {
+  BELOW_AVERAGE
+  AVERAGE
+  ABOVE_AVERAGE
+}
+
+enum CreativeType {
+  IMAGE
+  VIDEO
+  HTML5
+  NATIVE
+  TEXT
+}
+
+enum CreativeStatus {
+  ACTIVE
+  ARCHIVED
+  DELETED
+}
+
+enum AudienceType {
+  REMARKETING
+  SIMILAR
+  CUSTOM_INTENT
+  CUSTOM_AFFINITY
+  IN_MARKET
+  DETAILED_DEMOGRAPHICS
+  FIRST_PARTY
+  CRM_UPLOAD
+}
+
+enum AudienceStatus {
+  BUILDING
+  READY
+  TOO_SMALL
+  EXPIRED
+  ERROR
+}
+
+enum TargetingType {
+  INCLUDE
+  EXCLUDE
+}
+
+enum PublisherStatus {
+  ACTIVE
+  PENDING
+  SUSPENDED
+  REJECTED
+}
+
+enum VerificationStatus {
+  UNVERIFIED
+  PENDING
+  VERIFIED
+  FAILED
+}
+
+enum AdSlotType {
+  BANNER
+  VIDEO
+  NATIVE
+  INTERSTITIAL
+  REWARDED
+}
+
+enum AdSlotStatus {
+  ACTIVE
+  PAUSED
+  ARCHIVED
+}
+
+enum ConversionType {
+  PURCHASE
+  LEAD
+  SIGNUP
+  PAGE_VIEW
+  ADD_TO_CART
+  CHECKOUT
+  CUSTOM
+}
+
+enum AttributionModel {
+  LAST_CLICK
+  FIRST_CLICK
+  LINEAR
+  TIME_DECAY
+  POSITION_BASED
+  DATA_DRIVEN
+}
+
+enum TransactionType {
+  DEPOSIT
+  CHARGE
+  REFUND
+  ADJUSTMENT
+  CREDIT
+}
+
+enum TransactionStatus {
+  PENDING
+  COMPLETED
+  FAILED
+  REVERSED
+}
+
+enum InvoiceStatus {
+  DRAFT
+  SENT
+  PAID
+  PARTIALLY_PAID
+  OVERDUE
+  CANCELLED
+  VOID
+}
+
+enum PaymentMethod {
+  CREDIT_CARD
+  BANK_TRANSFER
+  PAYPAL
+  INVOICE
+  PREPAID
+}
+
+enum PaymentStatus {
+  PENDING
+  COMPLETED
+  FAILED
+  REFUNDED
+  CANCELLED
+}
+
+enum ExperimentType {
+  AB_TEST
+  MULTIVARIATE
+  BANDIT
+}
+
+enum ExperimentStatus {
+  DRAFT
+  RUNNING
+  PAUSED
+  COMPLETED
+  CANCELLED
+}
+
+enum FraudRuleType {
+  IP_BASED
+  DEVICE_FINGERPRINT
+  BEHAVIOR_PATTERN
+  CLICK_FREQUENCY
+  GEO_MISMATCH
+  BOT_DETECTION
+  CUSTOM
+}
+
+enum FraudSeverity {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum FraudRuleStatus {
+  ACTIVE
+  DISABLED
+  TESTING
+}
+
+enum BudgetAlertType {
+  SPEND_PERCENTAGE
+  DAILY_LIMIT
+  LIFETIME_LIMIT
+  PACE_AHEAD
+  PACE_BEHIND
+}

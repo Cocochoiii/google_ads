@@ -1,0 +1,174 @@
+# ============================================================================
+# AdServe Pro - Prometheus Alert Rules
+# Production alerting configuration
+# ============================================================================
+
+groups:
+  - name: adserve-backend
+    interval: 30s
+    rules:
+      # High error rate
+      - alert: HighErrorRate
+        expr: |
+          sum(rate(http_requests_total{status_code=~"5.."}[5m])) 
+          / sum(rate(http_requests_total[5m])) > 0.05
+        for: 5m
+        labels:
+          severity: critical
+          service: backend
+        annotations:
+          summary: "High error rate detected"
+          description: "Error rate is {{ $value | humanizePercentage }} over the last 5 minutes"
+
+      # High latency
+      - alert: HighLatency
+        expr: |
+          histogram_quantile(0.99, sum(rate(http_request_duration_seconds_bucket[5m])) by (le)) > 1
+        for: 5m
+        labels:
+          severity: warning
+          service: backend
+        annotations:
+          summary: "High API latency"
+          description: "P99 latency is {{ $value | humanizeDuration }}"
+
+      # Auction latency
+      - alert: HighAuctionLatency
+        expr: |
+          histogram_quantile(0.99, sum(rate(auction_latency_ms_bucket[5m])) by (le)) > 100
+        for: 5m
+        labels:
+          severity: critical
+          service: auction
+        annotations:
+          summary: "Auction latency exceeds SLA"
+          description: "P99 auction latency is {{ $value }}ms (target: <10ms)"
+
+      # Low cache hit rate
+      - alert: LowCacheHitRate
+        expr: cache_hit_rate < 0.90
+        for: 10m
+        labels:
+          severity: warning
+          service: cache
+        annotations:
+          summary: "Cache hit rate below threshold"
+          description: "Cache hit rate is {{ $value | humanizePercentage }}"
+
+      # High fraud rate
+      - alert: HighFraudRate
+        expr: |
+          sum(rate(fraud_blocked_total[5m])) 
+          / sum(rate(http_requests_total{route="/api/v1/ads/serve"}[5m])) > 0.10
+        for: 5m
+        labels:
+          severity: warning
+          service: fraud
+        annotations:
+          summary: "High fraud detection rate"
+          description: "Fraud block rate is {{ $value | humanizePercentage }}"
+
+  - name: adserve-infrastructure
+    rules:
+      # High CPU usage
+      - alert: HighCPUUsage
+        expr: |
+          100 - (avg by(instance) (irate(node_cpu_seconds_total{mode="idle"}[5m])) * 100) > 80
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High CPU usage on {{ $labels.instance }}"
+          description: "CPU usage is {{ $value | humanize }}%"
+
+      # High memory usage
+      - alert: HighMemoryUsage
+        expr: |
+          (1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)) * 100 > 85
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High memory usage on {{ $labels.instance }}"
+          description: "Memory usage is {{ $value | humanize }}%"
+
+      # Disk space low
+      - alert: DiskSpaceLow
+        expr: |
+          (node_filesystem_avail_bytes{fstype!="tmpfs"} / node_filesystem_size_bytes{fstype!="tmpfs"}) * 100 < 15
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Low disk space on {{ $labels.instance }}"
+          description: "Available disk space is {{ $value | humanize }}%"
+
+      # PostgreSQL down
+      - alert: PostgreSQLDown
+        expr: pg_up == 0
+        for: 1m
+        labels:
+          severity: critical
+          service: database
+        annotations:
+          summary: "PostgreSQL is down"
+          description: "PostgreSQL instance is not responding"
+
+      # Redis down
+      - alert: RedisDown
+        expr: redis_up == 0
+        for: 1m
+        labels:
+          severity: critical
+          service: cache
+        annotations:
+          summary: "Redis is down"
+          description: "Redis instance is not responding"
+
+      # Kafka lag
+      - alert: KafkaConsumerLag
+        expr: kafka_consumer_lag > 10000
+        for: 5m
+        labels:
+          severity: warning
+          service: kafka
+        annotations:
+          summary: "High Kafka consumer lag"
+          description: "Consumer lag is {{ $value }} messages"
+
+  - name: adserve-business
+    rules:
+      # No impressions
+      - alert: NoImpressions
+        expr: |
+          sum(rate(impressions_total[5m])) == 0
+        for: 10m
+        labels:
+          severity: critical
+          service: business
+        annotations:
+          summary: "No impressions being served"
+          description: "Zero impressions in the last 10 minutes"
+
+      # Low conversion rate
+      - alert: LowConversionRate
+        expr: |
+          sum(rate(conversions_total[1h])) / sum(rate(clicks_total[1h])) < 0.01
+        for: 30m
+        labels:
+          severity: warning
+          service: business
+        annotations:
+          summary: "Conversion rate below threshold"
+          description: "Conversion rate is {{ $value | humanizePercentage }}"
+
+      # Budget exhaustion
+      - alert: CampaignBudgetExhausted
+        expr: budget_exhausted_total > 0
+        for: 1m
+        labels:
+          severity: info
+          service: business
+        annotations:
+          summary: "Campaign budget exhausted"
+          description: "One or more campaigns have exhausted their budget"

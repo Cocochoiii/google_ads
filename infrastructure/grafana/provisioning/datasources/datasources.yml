@@ -1,0 +1,32 @@
+# ============================================================================
+# AdServe Pro - Grafana Datasources
+# ============================================================================
+
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false
+
+  - name: PostgreSQL
+    type: postgres
+    url: postgres:5432
+    database: adserve_db
+    user: adserve
+    secureJsonData:
+      password: adserve_secret
+    jsonData:
+      sslmode: disable
+      maxOpenConns: 10
+      maxIdleConns: 5
+      connMaxLifetime: 14400
+    editable: false
+
+  - name: Redis
+    type: redis-datasource
+    url: redis:6379
+    editable: false
